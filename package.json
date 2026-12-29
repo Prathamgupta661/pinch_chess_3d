@@ -1,0 +1,15 @@
+{
+  "name": "pinch-chess",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "3D chess you can play with your hands, against the computer or a friend, with every move rated.",
+  "scripts": {
+    "start": "node server.mjs --open",
+    "share": "node server.mjs --open --lan",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "@vercel/functions": "4.0.8"
+  }
+}

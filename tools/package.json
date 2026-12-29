@@ -1,0 +1,8 @@
+{
+  "name": "pinch-chess-tools",
+  "private": true,
+  "type": "module",
+  "description": "Only needed to change the piece shapes or update Three.js. The game itself needs none of this.",
+  "scripts": { "build": "node build-assets.mjs" },
+  "devDependencies": { "esbuild": "^0.25.0", "meshoptimizer": "1.3.0", "three": "0.188.0" }
+}

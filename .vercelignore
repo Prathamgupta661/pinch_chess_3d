@@ -1,0 +1,7 @@
+# Only the game and its relay go online, never the hand logs, tests or tools.
+/*
+!/public
+!/api
+!/lib
+!/package.json
+!/vercel.json

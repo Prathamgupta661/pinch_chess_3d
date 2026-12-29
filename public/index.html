@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e2d32">
+<title>Pinch Chess</title>
+<meta name="description" content="3D chess you can play with your hand, against the computer or a friend, with every move rated.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="vendor/fonts/instrument-sans-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.min.js"}}</script>
+<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="vendor/three/three.min.js">
+<link rel="modulepreload" href="vendor/chess/chess.js">
+<link rel="modulepreload" href="js/scene.js">
+<link rel="modulepreload" href="js/pieces.js">
+<link rel="modulepreload" href="js/device.js">
+<link rel="modulepreload" href="js/game.js">
+<link rel="modulepreload" href="js/engine.js">
+<link rel="modulepreload" href="js/analyst.js">
+<link rel="modulepreload" href="js/book.js">
+<link rel="modulepreload" href="js/ratings.js">
+<link rel="modulepreload" href="js/hands.js">
+<link rel="modulepreload" href="js/hand-eye.js">
+<link rel="modulepreload" href="js/handlog.js">
+<link rel="modulepreload" href="js/online.js">
+<link rel="modulepreload" href="js/sound.js">
+</head>
+<body>
+<main id="stage" aria-label="Chess board">
+  <canvas id="canvas"></canvas>
+  <p id="loading">Setting up the board</p>
+
+  <div id="bar" role="img" aria-label="Evaluation" hidden><i id="bar-white"></i><span id="bar-text"></span></div>
+
+  <div id="tools">
+    <button id="t-hand" class="tool" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 12V5.5a1.5 1.5 0 0 1 3 0V11m0-1V4.5a1.5 1.5 0 0 1 3 0V11m0-.5v-4a1.5 1.5 0 0 1 3 0V13c0 5-2.5 8-6.500 8-3 0-4.500-1.500-6-4l-2-3.600a1.400 1.400 0 0 1 2.400-1.500L8 14"/></svg><span>Hand control</span></button>
+    <button id="t-view" class="tool"><svg viewBox="0 0 24 24"><path d="M4 8l8-4 8 4-8 4zM4 8v8l8 4 8-4V8"/></svg><span>Top view</span></button>
+    <button id="t-flip" class="tool"><svg viewBox="0 0 24 24"><path d="M7 4v15m0 0l-3.500-3.500M7 19l3.500-3.500M17 20V5m0 0l-3.500 3.500M17 5l3.500 3.500"/></svg><span>Flip</span></button>
+    <button id="t-options" class="tool" aria-expanded="false" aria-controls="options"><svg viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.500" cy="7" r="2.500"/><circle cx="8.500" cy="17" r="2.500"/></svg><span>Options</span></button>
+  </div>
+  <div id="options" class="card" hidden>
+    <fieldset><legend>Chess set</legend><div id="sets" class="stack"></div></fieldset>
+    <label class="check"><input type="checkbox" id="o-rate"><span>Rate every move as you play</span></label>
+    <label class="check"><input type="checkbox" id="o-bar"><span>Show the evaluation bar</span></label>
+    <label class="check"><input type="checkbox" id="o-sound"><span>Sounds</span></label>
+    <p class="fine">Chess engine: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">Stockfish.js 19</a>, free software under the <a href="vendor/stockfish/Copying.txt" target="_blank">GPL 3</a>.</p>
+  </div>
+
+  <button id="back-live" class="primary" hidden>Back to the game</button>
+
+  <section id="cam" hidden aria-label="Hand camera">
+    <div id="cam-view"><video id="video" playsinline muted></video><canvas id="cam-draw"></canvas></div>
+    <p id="cam-status" role="status"></p>
+    <div id="cam-style" role="group" aria-label="How to pick up pieces"><button data-style="pinch">Pinch</button><button data-style="hold">Hold still</button></div>
+    <button id="cam-more" class="quiet">Gestures</button>
+    <ul id="cam-help"></ul>
+  </section>
+
+  <div id="promote" class="card" role="dialog" aria-label="Choose a piece" hidden></div>
+
+  <section id="end" class="card" role="dialog" aria-labelledby="end-title" hidden>
+    <h2 id="end-title"></h2><p id="end-why"></p><div id="end-score"></div><div class="row" id="end-actions"></div>
+    <button id="end-close" class="x" aria-label="Close">&#215;</button>
+  </section>
+</main>
+
+<aside id="panel">
+  <section id="setup">
+    <h1>Pinch Chess</h1>
+    <p class="lead">Play by hand, touch, mouse or typing. Every move gets a rating.</p>
+    <button id="resume" class="wide" hidden>Go back to your game</button>
+    <div class="seg" role="radiogroup" aria-label="Who are you playing?" id="modes">
+      <label><input type="radio" name="mode" value="computer" checked><span>Computer</span></label>
+      <label><input type="radio" name="mode" value="local"><span>Friend here</span></label>
+      <label><input type="radio" name="mode" value="online"><span>Friend online</span></label>
+    </div>
+
+    <div data-for="computer" id="level-box">
+      <div class="level"><output id="level-num" for="level">3</output><div><b id="level-elo"></b><span id="level-about"></span></div></div>
+      <div class="slide"><button id="level-down" aria-label="Easier">&#8722;</button><input type="range" id="level" min="1" max="12" step="1" aria-label="Computer level"><button id="level-up" aria-label="Harder">+</button></div>
+      <label class="check"><input type="checkbox" id="auto-level"><span>Go up a level each time I win</span></label>
+    </div>
+
+    <div data-for="online" hidden>
+      <label class="field" for="nick">Your name</label><input type="text" id="nick" maxlength="20" autocomplete="nickname" placeholder="Player">
+    </div>
+
+    <fieldset data-for="computer online"><legend>Your side</legend><div class="seg" id="colors">
+      <label><input type="radio" name="color" value="w" checked><span>White</span></label><label><input type="radio" name="color" value="r"><span>Random</span></label><label><input type="radio" name="color" value="b"><span>Black</span></label></div></fieldset>
+    <fieldset><legend>Time for each player</legend><div class="seg" id="times"></div></fieldset>
+
+    <button id="start" class="primary wide">Start game</button>
+
+    <div data-for="online" hidden>
+      <div class="or"><span>or join a friend</span></div>
+      <form id="join" class="line"><input type="text" id="code" placeholder="Game code" aria-label="Game code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><button>Join</button></form>
+    </div>
+    <p id="setup-note" role="alert" hidden></p>
+
+    <details id="paste"><summary>Rate a game you already played</summary>
+      <label class="field" for="pgn">Paste its PGN, for example from Chess.com or Lichess</label>
+      <textarea id="pgn" rows="4" spellcheck="false" placeholder="1. e4 e5 2. Nf3 Nc6"></textarea><button id="pgn-go" class="wide">Rate this game</button>
+    </details>
+  </section>
+
+  <section id="wait" hidden>
+    <h2>Invite your friend</h2>
+    <p>Give them this code. They choose Friend online, type it in and press Join.</p>
+    <output id="wait-code"></output>
+    <button id="wait-copy" class="wide">Copy the link</button>
+    <p id="wait-where" class="note"></p>
+    <p id="wait-status" role="status">Waiting for them to join</p>
+    <button id="wait-cancel" class="quiet wide">Cancel</button>
+  </section>
+
+  <section id="joining" hidden>
+    <h2>Joining your friend's game</h2>
+    <p id="joining-status" role="status"></p>
+    <button id="joining-stop" class="quiet wide">Stop and go to the start</button>
+  </section>
+
+  <section id="play" hidden>
+    <div class="player" id="p-top"></div>
+    <div id="review" hidden>
+      <div id="acc"></div>
+      <figure id="chart"><figcaption>White's winning chances, move by move</figcaption><div id="chart-box"></div></figure>
+    </div>
+    <div id="coach" aria-live="polite"></div>
+    <p id="opening"></p>
+    <div id="moves" tabindex="0" aria-label="Moves"></div>
+    <div id="nav"><button data-go="first" aria-label="First move">&#171;</button><button data-go="prev" aria-label="Previous move">&#8249;</button><button data-go="next" aria-label="Next move">&#8250;</button><button data-go="last" aria-label="Last move">&#187;</button></div>
+    <form id="type" class="line"><input type="text" id="typed" placeholder="Type a move, like Nf3" aria-label="Type a move" autocomplete="off" spellcheck="false"><button>Play</button></form>
+    <div id="actions"></div>
+    <div class="player" id="p-bottom"></div>
+    <table id="counts" hidden></table>
+  </section>
+</aside>
+
+<div id="pointer" hidden aria-hidden="true"><svg viewBox="0 0 60 60"><circle class="ring" cx="30" cy="30" r="24"/><circle class="arc" cx="30" cy="30" r="24" pathLength="100"/><circle class="dot" cx="30" cy="30" r="5"/></svg></div>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
