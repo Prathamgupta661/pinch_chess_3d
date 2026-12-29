@@ -1,5 +1,7 @@
 # Pinch Chess
 
+**Play it now: [pinch-chess.vercel.app](https://pinch-chess.vercel.app)**
+
 3D chess in the browser. Play with your hand through the webcam, with a mouse or finger, or by typing moves. Every move is rated as you play, and each finished game gets a full review.
 
 ## Play
