@@ -118,8 +118,9 @@ export class GestureReader {
 
 export class HandControl {
   // background: look for the hand in a worker, which keeps a phone smooth. A computer does it on the page, which has less delay.
-  constructor({ video, overlay, on, status, area, log, background = false }) {
-    this.background = background; this.video = video; this.overlay = overlay; this.status = status; this.reader = new GestureReader(on, area); this.on = on; this.log = log; this.running = false;
+  // gentle: leave the graphics chip alone, for phones where it has failed.
+  constructor({ video, overlay, on, status, area, log, background = false, gentle = false }) {
+    this.careful = gentle; this.background = background; this.video = video; this.overlay = overlay; this.status = status; this.reader = new GestureReader(on, area); this.on = on; this.log = log; this.running = false;
   }
 
   async start() {
@@ -129,7 +130,7 @@ export class HandControl {
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 }, facingMode: 'user' }, audio: false });
       this.video.srcObject = this.stream; await this.video.play();
-      this.model ??= await loadModel(this.status, this.background);
+      this.model ??= await loadModel(this.status, this.background, this.careful);
       if (!this.running) { this.#release(); return; }
       this.status('Show one hand to the camera'); this.reader.reset(); this.lastVideoTime = -1; this.fps = 30; this.lastAt = null;
       const c = this.stream.getVideoTracks()[0]?.getSettings?.() ?? {}; this.log?.start({ camera: [c.width, c.height, Math.round(c.frameRate)] }); this.#loop();
@@ -156,7 +157,13 @@ export class HandControl {
     this.log?.frame(this.reader, Boolean(hand), ms, now);
   }
   // The worker gave up part way through: carry on without it.
-  async #onPage() { this.model.close(); this.background = false; this.model = null; try { this.model = await loadModel(this.status); if (this.running) this.#loop(); } catch (e) { this.stop(); this.status(e.message); } }
+  #onPage() { this.background = false; return this.#again(); }
+  gentle(on) { if (this.careful === on) return; this.careful = on; if (this.model) this.#again(); }
+  // Starts the hand tracking afresh, during play if need be.
+  async #again() {
+    clearTimeout(this.timer); try { this.model?.close(); } catch { /* it has already failed */ } this.model = null; if (!this.running) return;
+    try { const m = await loadModel(this.status, this.background, this.careful); if (!this.running || this.model) { m.close(); return; } this.model = m; this.#loop(); } catch (e) { this.stop(); this.status(e.message); }
+  }
 
   #draw(lm) {
     const c = this.overlay, w = (c.width = this.video.videoWidth || 640), h = (c.height = this.video.videoHeight || 480), g = c.getContext('2d');
@@ -195,13 +202,13 @@ async function modelBytes(status) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-export async function loadModel(status = () => {}, background = false) {
+export async function loadModel(status = () => {}, background = false, gentle = false) {
   const bytes = await modelBytes(status); status('Starting hand tracking');
-  if (background) try { return await inWorker(bytes.slice()); } catch { /* some browsers cannot, so use the page */ }
-  return openEye(bytes);
+  if (background) try { return await inWorker(bytes.slice(), gentle); } catch { /* some browsers cannot, so use the page */ }
+  return openEye(bytes, gentle);
 }
 
-function inWorker(bytes) {
+function inWorker(bytes, gentle) {
   const w = new Worker(new URL('hand-worker.js', import.meta.url)); let wait;
   const result = new Promise((resolve, reject) => {
     const tooLong = setTimeout(() => { w.terminate(); reject(new Error('The worker did not start')); }, 25000);
@@ -211,5 +218,5 @@ function inWorker(bytes) {
     };
   });
   const look = async (video, at) => { const picture = await createImageBitmap(video); return new Promise((resolve, reject) => { wait = { resolve, reject }; w.postMessage({ picture, at }, [picture]); }); };
-  w.postMessage({ bytes }, [bytes.buffer]); return result;
+  w.postMessage({ bytes, gentle }, [bytes.buffer]); return result;
 }

@@ -18,6 +18,8 @@ Double-click `Start Pinch Chess.bat`, or run `npm start`. It opens http://localh
 
 Drag a piece, or tap it and then tap a square. Two fingers turn the board and zoom. Phones get lighter pieces and shadows, and if a phone still struggles, the picture gets a little less sharp so that it stays smooth. Add `?lite=0` or `?lite=1` to the address to choose the full or the light version yourself.
 
+Some phones shut down 3D graphics when they run short of memory. The board is then painted without the 3D chip: it looks nearly the same, the game carries on, and the phone remembers it. **Options > 3D graphics** switches between the two.
+
 ## Hand control
 
 Press **Hand control** and allow the camera. Under the camera picture, choose how you want to pick up pieces:
@@ -53,6 +55,7 @@ Stockfish scores the position before and after each move. The rating depends on 
 
 - `public/js/main.js` ties everything together
 - `scene.js`, `pieces.js` the 3D board and the pieces, which `tools/` makes in advance: a full and a light set, and the reflections
+- `painter.js`, `look.js` the board without the 3D chip, from ready-made pictures of the pieces
 - `ratings.js`, `analyst.js`, `engine.js`, `book.js` move ratings, levels and opening names
 - `hands.js` gestures, `handlog.js` the hand log, `hand-worker.js` hand tracking in the background, `online.js` and `relay.js` play over the internet, `game.js` rules and clocks
 - `npm test` checks the ratings, and the gestures with 40 simulated hands; `tests/hand-player.mjs` plays whole games with one; `node tests/levels.mjs` plays the levels against each other

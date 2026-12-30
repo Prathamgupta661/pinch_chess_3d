@@ -22,7 +22,7 @@ const TIMES = { none: { label: 'No limit' }, t3: { label: '3 + 2', base: 180, ad
 const ABOUT = ['Still learning how the pieces move', 'Often leaves pieces hanging', 'Takes what it can see', 'Simple plans, misses tactics', 'A steady casual player', 'Punishes loose pieces',
   'A solid club player', 'A strong club player', 'Gives very little away', 'Master strength', 'Grandmaster strength', 'Stockfish with no limits'];
 
-const set = { mode: 'computer', level: 3, color: 'w', time: 'none', autoLevel: true, rate: true, bar: true, sound: true, look: 'classic', nick: '', handStyle: 'pinch', ...store(localStorage, 'pinch-chess-settings') };
+const set = { mode: 'computer', level: 3, color: 'w', time: 'none', autoLevel: true, simple: false, rate: true, bar: true, sound: true, look: 'classic', nick: '', handStyle: 'pinch', ...store(localStorage, 'pinch-chess-settings') };
 if (!TIMES[set.time]) set.time = 'none';
 set.level = Math.min(12, Math.max(1, Math.round(set.level) || 3));
 const saveSettings = () => store(localStorage, 'pinch-chess-settings', set);
@@ -31,8 +31,8 @@ const quiet = (fn) => (globalThis.requestIdleCallback ? requestIdleCallback(fn, 
 const S = { game: null, ply: 0, shown: -1, sel: null, targets: [], side: 'w', reviewing: false, drag: null, hint: null, net: null, wasLost: false, draw: null, rematch: {}, epoch: 0 };
 
 const stage = await (async () => {
-  try { const [geo, light] = await Promise.all([loadPieces(lite), lite ? loadLight() : null]); return new Stage($('canvas'), { geo, light, set: set.look, lite, reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches }); } catch (e) {
-    $('loading').textContent = /context|webgl/i.test(e.message) ? 'This browser could not start 3D graphics. Try another browser, or restart this one.' : e.message; throw e;
+  try { const [geo, light] = await Promise.all([loadPieces(lite), lite && !set.simple ? loadLight() : null]); return new Stage($('canvas'), { geo, light, set: set.look, lite, simple: set.simple, reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches }); } catch (e) {
+    $('loading').textContent = e.message; throw e;
   }
 })();
 stage.onView = () => { if (S.game) marks(); };
@@ -103,7 +103,7 @@ function askPromotion(color, sq) {
     S.asking = true; const box = $('promote');
     const done = (v) => { S.asking = false; box.hidden = true; removeEventListener('keydown', key); resolve(v); };
     const key = (e) => { if (e.key === 'Escape') done(null); };
-    box.replaceChildren(...[['q', 'Queen'], ['r', 'Rook'], ['b', 'Bishop'], ['n', 'Knight']].map(([t, name]) => el('button', { onclick: () => done(t) }, el('img', { src: stage.face(color + t), alt: '' }), name)));
+    box.replaceChildren(...[['q', 'Queen'], ['r', 'Rook'], ['b', 'Bishop'], ['n', 'Knight']].map(([t, name]) => el('button', { onclick: () => done(t) }, (() => { const i = el('img', { alt: '' }); stage.face(color + t).then((src) => { i.src = src; }); return i; })(), name)));
     box.hidden = false; addEventListener('keydown', key); box.firstChild.focus({ preventScroll: true });
   });
 }
@@ -328,7 +328,7 @@ function setupForm() {
   const L = LEVELS[set.level - 1]; $('level').value = set.level; $('level').style.setProperty('--at', `${((set.level - 1) / 11) * 100}%`); $('level-num').textContent = set.level;
   $('level-elo').textContent = L.full ? 'No limits' : `Roughly ${L.elo} rating`; $('level-about').textContent = ABOUT[set.level - 1];
   $('level-down').disabled = set.level === 1; $('level-up').disabled = set.level === 12;
-  $('auto-level').checked = set.autoLevel; $('o-rate').checked = set.rate; $('o-bar').checked = set.bar; $('o-sound').checked = set.sound; $('nick').value = set.nick; sound.on = set.sound;
+  $('auto-level').checked = set.autoLevel; $('o-rate').checked = set.rate; $('o-bar').checked = set.bar; $('o-sound').checked = set.sound; $('o-3d').checked = !set.simple; $('nick').value = set.nick; sound.on = set.sound;
   $('start').textContent = set.mode === 'online' ? 'Create a game' : 'Start game';
 }
 const change = (patch) => { Object.assign(set, patch); saveSettings(); setupForm(); };
@@ -339,6 +339,7 @@ document.addEventListener('change', (e) => {
   if (t.name === 'mode') { note(''); change({ mode: t.value }); } else if (t.name === 'color') change({ color: t.value }); else if (t.name === 'time') change({ time: t.value });
   else if (t.name === 'look') { change({ look: t.value }); stage.useSet(t.value); }
   else if (t.id === 'auto-level') change({ autoLevel: t.checked }); else if (t.id === 'o-sound') change({ sound: t.checked });
+  else if (t.id === 'o-3d') { change({ simple: !t.checked }); hand.gentle(set.simple); if (!stage.simple(set.simple)) location.reload(); }
   else if (t.id === 'o-rate' || t.id === 'o-bar') { change({ rate: $('o-rate').checked, bar: $('o-bar').checked }); if (S.game && $('setup').hidden) { marks(); panel(); analyse(); } }
   else if (t.id === 'nick') change({ nick: t.value.trim() });
 });
@@ -556,7 +557,7 @@ function handDrop(x, y, how) {
 const press1 = (c) => { if (/text|TEXTAREA/.test(c.type + c.tagName)) c.focus(); else c.click(); };
 
 const hand = new HandControl({
-  video: $('video'), overlay: $('cam-draw'), status: (t) => { $('cam-status').textContent = t; }, area: handArea, log: handLog, background: lite,
+  video: $('video'), overlay: $('cam-draw'), status: (t) => { $('cam-status').textContent = t; }, area: handArea, log: handLog, gentle: set.simple, background: lite,
   on: {
     move(p) {
       S.active = Date.now(); const { x, y } = p, holding = S.drag?.from, resting = set.handStyle === 'hold' && p.mode === 'open'; let arc = p.progress;
@@ -640,9 +641,13 @@ setInterval(async () => {
 
 // ---- Begin -----------------------------------------------------------------
 stage.sync(new Game({ mode: 'local' }).view(0).squares, [], null, { instant: true });
-const warm = stage.warmUp().then(() => { $('loading').hidden = true; });
+// If the phone's 3D graphics fail, the board is painted instead, and the phone remembers that.
+stage.onLost = () => hand.gentle(true);
+stage.onSettled = () => { change({ simple: true }); toast("Your device's 3D graphics stopped, so the board now uses simpler graphics. You can change this in Options.", 9000); };
+if (stage.refused) hand.gentle(true);
+const warm = stage.warmUp().then(() => { $('loading').hidden = true; }, (e) => { $('loading').textContent = e.message; throw e; });
 setupForm(); document.fonts?.load('600 20px "Instrument Sans"').then(() => stage.label());
-warm.then(() => quiet(() => { stage.portraitsSoon(); judge.ready.catch(() => toast('The chess engine could not start, so ratings and the computer are off.', 8000)); }));
+warm.then(() => quiet(() => { judge.ready.catch(() => toast('The chess engine could not start, so ratings and the computer are off.', 8000)); }));
 await loadBook().catch(() => {});
 {
   const invited = cleanCode(new URLSearchParams(location.search).get('game') ?? ''), was = store(sessionStorage, 'pinch-chess-online'), kept = store(localStorage, 'pinch-chess-game');

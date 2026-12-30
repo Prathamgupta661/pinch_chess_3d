@@ -2,7 +2,7 @@
 let eye;
 onmessage = async ({ data: d }) => {
   if (d.bytes) {
-    try { eye = await (await import('./hand-eye.js')).openEye(d.bytes); postMessage({ ready: true }); } catch (e) { postMessage({ failed: String(e?.message ?? e) }); }
+    try { eye = await (await import('./hand-eye.js')).openEye(d.bytes, d.gentle); postMessage({ ready: true }); } catch (e) { postMessage({ failed: String(e?.message ?? e) }); }
     return;
   }
   const from = performance.now(); let hand = null, failed;

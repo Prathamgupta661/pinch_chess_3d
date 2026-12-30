@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { OrbitControls, RoomEnvironment, RoundedBoxGeometry } from 'three';
 import { HEIGHT } from './pieces.js';
+import { FACE, KINDS, faceAt, loadLook } from './look.js';
+import { Painter } from './painter.js';
 
 export const SETS = {
   classic: { label: 'Boxwood and rosewood', light: '#cfa468', dark: '#6e3a25', frame: '#3c1e16', ink: '#e2c79b', wood: true,
@@ -13,6 +15,7 @@ export const SETS = {
 };
 
 const FILES = 'abcdefgh';
+const KEPT = { willReadFrequently: true }; // keeps a drawing in ordinary memory: a crash of the graphics chip wipes what it holds
 const BOARD_H = 0.42, RIM = 0.55;
 export const squareToWorld = (sq) => ({ x: FILES.indexOf(sq[0]) - 3.5, z: 4.5 - Number(sq[1]) });
 const worldToSquare = (x, z) => {
@@ -52,17 +55,13 @@ function paintStone(g, x, y, w, h, base, vein, rand) {
 
 export class Stage {
   // geo: the piece shapes. light: ready-made reflections, or none to work them out here. lite: a lighter picture for phones.
-  constructor(canvas, { geo, light, set = 'classic', reducedMotion = false, lite = false } = {}) {
+  // simple: paint the board from pictures (painter.js) instead of using the 3D chip. It also happens by itself when that chip gives up.
+  constructor(canvas, { geo, light, set = 'classic', reducedMotion = false, lite = false, simple = false } = {}) {
     this.canvas = canvas; this.geo = geo; this.light = light; this.lite = lite;
-    this.sharp = 2; this.pace = []; this.cold = true;
+    this.sharp = 2; this.pace = []; this.cold = true; this.losses = 0; this.art = { made: 0 };
     this.slow = reducedMotion ? 0.001 : 1;
-    const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' }));
-    r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 0.92;
-    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false; // see draw()
-    this.scene = new THREE.Scene();
+    this.scene = new THREE.Scene(); if (!simple) this.#chip(); if (!this.renderer) this.#paint();
     this.scene.environmentIntensity = 0.5; this.#reflections();
-    // Phones drop the picture when the page is in the background for long. Build it up again on return.
-    canvas.addEventListener('webglcontextrestored', () => { this.#reflections(); this.painted = false; if (this.flat) this.portraits(); this.moved = this.dirty = true; });
 
     this.camera = new THREE.PerspectiveCamera(32, 1, 0.5, 120);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -93,23 +92,45 @@ export class Stage {
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
     this.last = performance.now();
-    r.setAnimationLoop((t) => this.#frame(t));
+    const turn = (t) => { requestAnimationFrame(turn); this.#frame(t); }; requestAnimationFrame(turn);
   }
 
+  // ---- 3D chip or painted -------------------------------------------------
+  #chip() {
+    try { this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true }); } catch { this.refused = true; return; }
+    const r = this.renderer; r.toneMapping = THREE.NeutralToneMapping; r.toneMappingExposure = 0.92;
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false; // see draw()
+    this.canvas.addEventListener('webglcontextlost', () => this.#lost()); this.canvas.addEventListener('webglcontextrestored', () => this.#regained());
+  }
+  // A phone takes the 3D chip away when it runs short, or crashes it. Browsers give it back once, but a second crash soon after shuts the page
+  // out for good. So the painted board steps in at once, and stays if 3D does not come back or fails again.
+  #lost() {
+    this.losses++; this.#paint(); this.onLost?.(); clearTimeout(this.giveUp);
+    const wait = () => { this.giveUp = setTimeout(() => { if (this.painter && this.renderer && !this.stay) this.#settle(); }, 6000); };
+    if (this.losses > 1) this.#settle(); else if (document.visibilityState === 'visible') wait(); else document.addEventListener('visibilitychange', wait, { once: true });
+  }
+  #regained() { this.#reflections(); if (this.stay) return; clearTimeout(this.giveUp); this.#unpaint(); }
+  #settle() { this.stay = true; this.onSettled?.(); }
+  #paint() { if (this.painter) return; this.painter = new Painter(this.canvas); this.canvas.style.opacity = 0; this.fits = null; if (this.camera) this.resize(); this.moved = this.dirty = true; } // the 3D canvas stays underneath to feel the fingers
+  #unpaint() { this.painter?.remove(); this.painter = null; this.canvas.style.opacity = ''; this.fits = null; this.resize(); this.moved = this.dirty = true; }
+  // From the options. Says whether it could be done without loading the page again.
+  simple(on) { if (on) { this.stay = true; this.#paint(); return true; } if (!this.renderer || this.renderer.getContext().isContextLost()) return false; this.stay = false; this.losses = 0; this.#unpaint(); return true; }
+
   // ---- Look -------------------------------------------------------------
-  #reflections() { if (this.light) { this.scene.environment = this.light; return; } const pm = new THREE.PMREMGenerator(this.renderer); this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose(); }
+  #reflections() { if (!this.renderer) return; if (this.light) { this.scene.environment = this.light; return; } const pm = new THREE.PMREMGenerator(this.renderer); this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose(); }
   useSet(name) {
     const S = (this.set = SETS[name] ?? SETS.classic);
     this.board.children.forEach((m) => { m.geometry.dispose(); m.material.map?.dispose(); m.material.dispose(); }); this.board.clear();
     Object.values(this.mats ?? {}).forEach((m) => { m.map.dispose(); m.dispose(); });
     const N = this.lite ? 1024 : 2048, U = N / 8, c = document.createElement('canvas'); c.width = c.height = N;
-    const g = c.getContext('2d'), rand = seeded(11);
+    const g = c.getContext('2d', KEPT), rand = seeded(11);
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
       const light = (x + y) % 2 === 0, base = light ? S.light : S.dark;
       if (S.wood) paintWood(g, x * U, y * U, U, U, base, light ? '#7d4f22' : '#220c05', rand, 60, N / 2048);
       else if (S.veins) paintStone(g, x * U, y * U, U, U, base, light ? '#8d8a84' : '#dfe6e8', rand);
       else { g.fillStyle = base; g.fillRect(x * U, y * U, U, U); }
     }
+    this.art = { ...this.art, top: c, color: S.frame, full: 8 + RIM * 2, deep: BOARD_H };
     const top = new THREE.Mesh(new THREE.PlaneGeometry(8, 8).rotateX(-Math.PI / 2),
       this.#surface({ map: this.#texture(c), roughness: S.wood ? 0.48 : S.veins ? 0.28 : 0.72, clearcoat: S.wood ? 0.35 : S.veins ? 0.6 : 0, clearcoatRoughness: 0.3 }));
     top.receiveShadow = true;
@@ -123,13 +144,13 @@ export class Stage {
 
     const mat = (p, seed) => {
       const P = this.lite ? 256 : 512, w = document.createElement('canvas'); w.width = w.height = P;
-      const q = w.getContext('2d'), rr = seeded(seed);
+      const q = w.getContext('2d', KEPT), rr = seeded(seed);
       if (S.veins) paintStone(q, 0, 0, P, P, '#ffffff', '#7b7b7b', rr); else paintWood(q, 0, 0, P, P, '#ffffff', S.wood ? '#5a3a1a' : '#bbbbbb', rr, this.lite ? 60 : 90, P / 512);
       return this.#surface({ color: p.color, map: this.#texture(w, true), roughness: p.rough, clearcoat: p.coat, clearcoatRoughness: 0.28 });
     };
     this.mats = { w: mat(S.white, 21), b: mat(S.black, 34) };
     this.actors.forEach((a) => { a.mesh.material = this.mats[a.color]; });
-    this.painted = false; if (this.flat) this.portraits(); this.moved = this.dirty = true;
+    this.pictures = this.#pictures(name in SETS ? name : 'classic'); this.pictures.catch(() => {}); this.moved = this.dirty = true;
   }
 
   // Lacquer needs a second layer of light, which is costly, so the light picture uses a slightly glossier plain surface.
@@ -138,7 +159,7 @@ export class Stage {
   }
   #texture(canvas, repeat) {
     const t = new THREE.CanvasTexture(canvas);
-    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(this.lite ? 4 : 12, this.renderer.capabilities.getMaxAnisotropy());
+    t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(this.lite ? 4 : 12, this.renderer?.capabilities.getMaxAnisotropy() ?? 1);
     if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
     return t;
   }
@@ -146,7 +167,7 @@ export class Stage {
   // The frame, with its letters and numbers. Painted again once the font has arrived.
   label() {
     const S = this.set, M = this.lite ? 1024 : 2048, rim = RIM, k = M / (8 + rim * 2), f = document.createElement('canvas'); f.width = f.height = M;
-    const h = f.getContext('2d'), z = M / 2048;
+    const h = f.getContext('2d', KEPT), z = M / 2048;
     if (S.wood) paintWood(h, 0, 0, M, M, S.frame, '#160603', seeded(5), 240, z); else if (S.veins) paintStone(h, 0, 0, M, M, S.frame, '#8b989d', seeded(5)); else { h.fillStyle = S.frame; h.fillRect(0, 0, M, M); }
     h.strokeStyle = S.ink; h.lineWidth = 5 * z; h.globalAlpha = 0.7; h.strokeRect((rim - 0.07) * k, (rim - 0.07) * k, 8.14 * k, 8.14 * k); h.globalAlpha = 1;
     h.fillStyle = S.ink; h.font = `600 ${0.26 * k}px "Instrument Sans", system-ui, sans-serif`; h.textAlign = 'center'; h.textBaseline = 'middle';
@@ -155,6 +176,7 @@ export class Stage {
       h.fillText(FILES[i], a, o); h.fillText(String(8 - i), e, a);
       for (const [t, x, y] of [[FILES[i], a, e], [String(8 - i), o, a]]) { h.save(); h.translate(x, y); h.rotate(Math.PI); h.fillText(t, 0, 0); h.restore(); }
     }
+    this.art = { ...this.art, frame: f, made: this.art.made + 1 };
     this.trim.material.map?.dispose(); this.trim.material.map = this.#texture(f); this.trim.material.needsUpdate = true; this.dirty = true;
   }
 
@@ -207,7 +229,7 @@ export class Stage {
     if (!this.badge.visible) { this.badgeAt = null; return; }
     const key = `${sq}${rating.label}${this.flat}`;
     if (!this.badges.has(rating.label)) {
-      const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+      const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d', KEPT);
       g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 8; g.shadowOffsetY = 3; g.fillStyle = '#fff'; g.beginPath(); g.arc(64, 62, 52, 0, 7); g.fill();
       g.shadowColor = 'transparent'; g.fillStyle = rating.color; g.beginPath(); g.arc(64, 62, 46, 0, 7); g.fill();
       g.fillStyle = '#fff'; g.font = `700 ${rating.glyph.length > 1 ? 50 : 60}px "Instrument Sans", system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(rating.glyph, 64, 66);
@@ -350,7 +372,7 @@ export class Stage {
       const s = new THREE.Spherical(mix(now.radius, radius, k), mix(now.phi, polar, k), from + turn * k).makeSafe();
       this.camera.position.setFromSpherical(s).add(this.controls.target); this.camera.lookAt(this.controls.target); this.dirty = true;
     };
-    this.camTween?.cancel(); if (top) this.portraits();
+    this.camTween?.cancel();
     if (instant) put(1); else this.camTween = this.#tween({ time: 750, step: (k) => put(k * k * (3 - 2 * k)), done: () => { put(1); if (top) { this.#flatten(true); this.onView?.(); } } });
     if (instant && top) this.#flatten(true);
   }
@@ -362,38 +384,19 @@ export class Stage {
     this.camera.position.setFromSpherical(s).add(this.controls.target); this.camera.lookAt(this.controls.target); this.dirty = true;
   }
 
-  // Front-on pictures of the pieces, for the flat view and the promotion choice. Made once, when first needed or in a quiet moment.
-  async portraitsSoon() {
-    if (this.painted) return; const { cam, sc } = this.#studio(); for (const m of Object.values(this.mats)) sc.add(new THREE.Mesh(this.geo.p, m));
-    await this.#prepare(sc, cam); this.portraits();
+  // Ready-made pictures of the pieces, for the top view, the promotion choice and the painted board.
+  async #pictures(name) {
+    const sheet = await loadLook(name); if (SETS[name] !== this.set) return; this.sheet = sheet;
+    this.faces = Object.fromEntries(KINDS.map((key) => {
+      const c = document.createElement('canvas'); c.width = c.height = FACE; c.getContext('2d', KEPT).drawImage(sheet, ...faceAt(key), 0, 0, FACE, FACE);
+      const mat = this.flatMats[key]; mat.map?.dispose(); mat.map = this.#texture(c); mat.needsUpdate = true; return [key, c];
+    }));
+    this.moved = this.dirty = true;
   }
-  #studio() {
-    const cam = new THREE.PerspectiveCamera(23, 1, 0.1, 20), sc = new THREE.Scene(), sun = new THREE.DirectionalLight('#fff0dc', 3);
-    sc.environment = this.scene.environment; sc.environmentIntensity = 0.7; sun.position.set(-3, 5, 4); sc.add(sun); return { cam, sc };
-  }
-  portraits() {
-    if (this.painted) return; this.painted = true; const { cam, sc } = this.#studio();
-    const r = this.renderer, size = r.getSize(new THREE.Vector2()), ratio = r.getPixelRatio(), N = this.lite ? 192 : 256, keys = Object.keys(this.flatMats);
-    r.setPixelRatio(1); r.setSize(4 * N, 3 * N, false); r.autoClear = false; r.clear(); r.setScissorTest(true);
-    keys.forEach((key, i) => {
-      const type = key[1], h = HEIGHT[type], m = new THREE.Mesh(this.geo[type], this.mats[key[0]]), x = (i % 4) * N, y = Math.floor(i / 4) * N; if (type === 'n') m.rotation.y = 0.35;
-      r.setViewport(x, y, N, N); r.setScissor(x, y, N, N);
-      sc.add(m); cam.position.set(0, h * 0.75, 4.6); cam.lookAt(0, h * 0.49, 0); r.render(sc, cam); sc.remove(m);
-    });
-    const all = document.createElement('canvas'); all.width = 4 * N; all.height = 3 * N; all.getContext('2d').drawImage(r.domElement, 0, 0);
-    this.faces = {};
-    keys.forEach((key, i) => {
-      const c = (this.faces[key] = document.createElement('canvas')); c.width = c.height = N; const g = c.getContext('2d'), from = [all, (i % 4) * N, (2 - Math.floor(i / 4)) * N, N, N, 0, 0, N, N];
-      // A thin outline keeps a piece visible on a square of its own colour.
-      g.shadowColor = key[0] === 'w' ? 'rgba(25,10,5,.9)' : 'rgba(255,240,215,.75)'; g.shadowBlur = (7 * N) / 256; g.drawImage(...from); g.drawImage(...from);
-      const mat = this.flatMats[key]; mat.map?.dispose(); mat.map = this.#texture(c); mat.needsUpdate = true;
-    });
-    r.setScissorTest(false); r.autoClear = true; r.setPixelRatio(ratio); r.setSize(size.x, size.y, false); if (this.cold) this.dirty = true; else this.draw();
-  }
-  face(key) { this.portraits(); return this.faces[key].toDataURL(); }
+  async face(key) { await this.pictures.catch(() => {}); return this.faces?.[key].toDataURL() ?? ''; }
 
   // Seen from straight above, turned pieces all look like discs, so the top view shows their pictures.
-  #flatten(on) { this.flat = on; if (on) this.portraits(); this.actors.forEach((a) => this.#dress(a)); this.moved = this.dirty = true; }
+  #flatten(on) { this.flat = on; this.actors.forEach((a) => this.#dress(a)); this.moved = this.dirty = true; }
   #dress(a) {
     a.card.material = this.flatMats[a.color + a.type]; a.card.visible = Boolean(this.flat); a.card.rotation.y = -a.mesh.rotation.y + (this.side === 'b' ? Math.PI : 0);
     this.flat ? a.mesh.layers.disable(0) : a.mesh.layers.enable(0);
@@ -416,9 +419,14 @@ export class Stage {
 
   resize() {
     const el = this.canvas.parentElement, w = el.clientWidth, h = el.clientHeight, ratio = Math.min(devicePixelRatio, this.sharp), key = [w, h, ratio].join(); if (!w || !h || key === this.fits) return;
-    this.fits = key; this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
+    this.fits = key; this.ratio = ratio; if (this.painter) this.painter.size(w, h, ratio); else { this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false); }
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     this.look(this.side, this.view, { instant: true });
+  }
+  // Changes how fine the picture is, without touching the view.
+  #sharpness() {
+    const el = this.canvas.parentElement, w = el.clientWidth, h = el.clientHeight, ratio = (this.ratio = Math.min(devicePixelRatio, this.sharp)); this.fits = [w, h, ratio].join();
+    if (this.painter) this.painter.size(w, h, ratio); else { this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false); }
   }
 
   #frame(t) {
@@ -435,25 +443,27 @@ export class Stage {
       p.x = mix(p.x, a.goal.x, k); p.z = mix(p.z, a.goal.z, k); p.y = mix(p.y, 0.55, k); this.moved = this.dirty = true;
     }
     if (!this.camTween || !this.tweens.has(this.camTween)) this.controls.update();
-    if (this.lite) this.#keepPace(dt);
+    if (this.lite || this.painter) this.#keepPace(dt);
     if (this.dirty && !this.cold) this.draw();
   }
 
   // Lets the graphics chip get ready in the background, so the page answers while it does. Nothing is drawn before that.
   async #prepare(scene, camera) { await Promise.race([this.renderer.compileAsync(scene, camera), new Promise((r) => setTimeout(r, 5000))]).catch(() => {}); }
-  async warmUp() { if (this.cold) { await this.#prepare(this.scene, this.camera); this.cold = false; this.moved = true; this.draw(); } }
+  async warmUp() {
+    if (!this.painter) await Promise.race([this.#prepare(this.scene, this.camera), new Promise((r) => this.canvas.addEventListener('webglcontextlost', r, { once: true }))]);
+    if (this.painter) await this.pictures; this.cold = false; this.moved = true; this.draw();
+  }
 
   // Shadows only change when a piece does, so turning the board or showing a mark leaves them alone.
-  draw() { this.dirty = false; this.renderer.shadowMap.needsUpdate = Boolean(this.moved); this.moved = false; this.renderer.render(this.scene, this.camera); }
+  draw() { this.dirty = false; if (this.painter) { this.moved = false; this.painter.draw(this); return; } this.renderer.shadowMap.needsUpdate = Boolean(this.moved); this.moved = false; this.renderer.render(this.scene, this.camera); }
 
   // When a phone cannot keep up while something moves, draw fewer pixels.
   #keepPace(dt) {
     if (!this.dirty || !this.wasDirty) { this.wasDirty = this.dirty; return; }
     this.pace.push(dt); if (this.pace.length < (dt > 45 ? 8 : 24)) return;
     const usual = this.pace.sort((a, b) => a - b)[this.pace.length >> 1]; this.pace = [];
-    if (usual < 24 || this.busy || this.renderer.getPixelRatio() <= 1) return;
-    this.sharp = this.renderer.getPixelRatio() > 1.5 ? 1.5 : this.renderer.getPixelRatio() > 1.25 ? 1.25 : 1;
-    const { x, y } = this.renderer.getSize(new THREE.Vector2()); this.renderer.setPixelRatio(this.sharp); this.renderer.setSize(x, y, false); this.fits = [x, y, this.sharp].join(); this.dirty = true;
+    if (usual < 24 || this.busy || this.ratio <= 1) return;
+    this.sharp = this.ratio > 1.5 ? 1.5 : this.ratio > 1.25 ? 1.25 : 1; this.#sharpness(); this.dirty = true;
   }
 }
 Stage.ghost = new THREE.MeshBasicMaterial();
